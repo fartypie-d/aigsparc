@@ -1,5 +1,7 @@
 """docs-index.py의 심링크 경로와 문서 디렉터리 오버라이드 테스트."""
+import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
@@ -373,3 +375,266 @@ class TestSortRows(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             index = (docs / "INDEX.md").read_text(encoding="utf-8")
             self.assertLess(index.index("PHASE0_alpha.md"), index.index("PHASE0_zeta.md"))
+
+
+# Phase 21 task1 — host sync (F-261): preserved rows, `--check`, escaped pipes, no mtime date fallback.
+# Adapted from the host docs_index_test.py. Kit-only contract kept: ties on (phase, date) are broken by
+# doc path **ascending** (TestSortRows above) — the host copy orders them descending.
+OLD_MTIME_NS = 1_000_000_000 * 1_000_000_000
+SEPARATOR_ROW = "|---|---|---|---|---|---|---|---|"
+
+
+def write_doc(docs_dir, name, phase, summary, date="2026-01-02"):
+    (docs_dir / name).write_text(
+        "---\n"
+        f"phase: {phase}\n"
+        f"date: {date}\n"
+        "kind: task\n"
+        "domain: scripts\n"
+        "status: done\n"
+        "commits: abc1234\n"
+        f"summary: {summary}\n"
+        "---\n\n# title\n",
+        encoding="utf-8",
+    )
+
+
+def insert_table_row(index, row):
+    lines = index.read_text(encoding="utf-8").split("\n")
+    lines.insert(lines.index(SEPARATOR_ROW) + 1, row)
+    index.write_text("\n".join(lines), encoding="utf-8")
+
+
+class TestDocsIndexPreserveAndCheck(unittest.TestCase):
+    def setUp(self):
+        self.docs_index = load_docs_index_module()
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.docs_dir = Path(self.tempdir.name) / "phases"
+        self.docs_dir.mkdir()
+        self.index = self.docs_dir / "INDEX.md"
+
+    def run_main(self, *extra):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = self.docs_index.main(["--docs-dir", str(self.docs_dir), *extra])
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def generate(self):
+        status, _, stderr = self.run_main()
+        self.assertEqual(status, 0, stderr)
+        return stderr
+
+    def table_rows(self):
+        return [
+            line for line in self.index.read_text(encoding="utf-8").split("\n")
+            if line.startswith("| ") and not line.startswith("| Phase |")
+        ]
+
+    def test_row_without_input_document_is_preserved_marked_and_reported(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        insert_table_row(self.index, "| 999 | 2026-01-01 | measurement | x | done | 옛 기록 | (지시서 없음) | - |")
+
+        stderr = self.generate()
+
+        self.assertIn(
+            "| 999 (보존) | 2026-01-01 | measurement | x | done | 옛 기록 | (지시서 없음) | - |",
+            self.table_rows(),
+        )
+        self.assertIn("Phase 999", stderr)
+
+    def test_preserved_row_is_idempotent_across_regenerations(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        insert_table_row(self.index, "| 999 | 2026-01-01 | measurement | x | done | 옛 | - | - |")
+        self.generate()
+        first = self.index.read_bytes()
+
+        self.generate()
+
+        self.assertEqual(self.index.read_bytes(), first)
+        self.assertEqual(
+            [row for row in self.table_rows() if "(보존)" in row],
+            ["| 999 (보존) | 2026-01-01 | measurement | x | done | 옛 | - | - |"],
+        )
+
+    def test_preserved_row_keeps_escaped_pipes_verbatim(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        insert_table_row(self.index, r"| 999 | 2026-01-01 | task | x | done | a \| b | - | - |")
+
+        self.generate()
+
+        self.assertIn(r"| 999 (보존) | 2026-01-01 | task | x | done | a \| b | - | - |", self.table_rows())
+
+    def test_preserved_rows_are_sorted_with_generated_rows(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        write_doc(self.docs_dir, "PHASE3_c.md", "3", "third")
+        self.generate()
+        insert_table_row(self.index, "| 2 | 2026-01-01 | task | x | done | 둘 | - | - |")
+
+        self.generate()
+
+        self.assertEqual([row.split(" | ")[0] for row in self.table_rows()], ["| 3", "| 2 (보존)", "| 1"])
+
+    def test_new_row_replaces_old_row_with_same_phase_without_warning(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        insert_table_row(self.index, "| 1 | 2020-01-01 | task | x | done | 낡은 요약 | - | - |")
+
+        stderr = self.generate()
+
+        rows = self.table_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("| first |", rows[0])
+        self.assertNotIn("낡은 요약", self.index.read_text(encoding="utf-8"))
+        self.assertNotIn("보존", stderr)
+
+    def test_deleted_doc_row_is_preserved_even_when_its_phase_is_shared(self):
+        write_doc(self.docs_dir, "DESIGN_a.md", "0", "design a")
+        write_doc(self.docs_dir, "DESIGN_b.md", "0", "design b")
+        self.generate()
+        (self.docs_dir / "DESIGN_a.md").unlink()
+
+        stderr = self.generate()
+
+        self.assertIn(
+            "| 0 (보존) | 2026-01-02 | task | scripts | done | design a | [DESIGN_a.md](DESIGN_a.md) | abc1234 |",
+            self.table_rows(),
+        )
+        self.assertIn("DESIGN_a.md", stderr)
+
+    def test_unlinked_phase0_row_is_not_replaced_by_the_no_phase_sentinel(self):
+        write_doc(self.docs_dir, "DESIGN_a.md", "0", "design a")
+        self.generate()
+        insert_table_row(self.index, "| 0 | 2026-01-01 | note | x | done | 손 기록 | - | - |")
+
+        self.generate()
+
+        self.assertIn("| 0 (보존) | 2026-01-01 | note | x | done | 손 기록 | - | - |", self.table_rows())
+
+    def test_indented_old_row_is_preserved_not_dropped_as_prose(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        insert_table_row(self.index, "  | 999 | 2026-01-01 | task | x | done | 들여쓴 행 | - | - |")
+
+        self.generate()
+
+        self.assertIn("| 999 (보존) | 2026-01-01 | task | x | done | 들여쓴 행 | - | - |", self.table_rows())
+
+    def test_linked_row_is_replaced_by_the_same_document(self):
+        write_doc(self.docs_dir, "DESIGN_a.md", "0", "old summary")
+        self.generate()
+        write_doc(self.docs_dir, "DESIGN_a.md", "0", "new summary")
+
+        stderr = self.generate()
+
+        self.assertEqual(len(self.table_rows()), 1)
+        self.assertIn("| new summary |", self.table_rows()[0])
+        self.assertNotIn("보존", stderr)
+
+    def test_hand_written_header_line_is_reported_when_dropped(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        text = self.index.read_text(encoding="utf-8")
+        self.index.write_text(text.replace("\n| Phase |", "\n> 손으로 쓴 경고 줄\n\n| Phase |", 1), encoding="utf-8")
+
+        stderr = self.generate()
+
+        self.assertIn("손으로 쓴 경고 줄", stderr)
+        self.assertNotIn("손으로 쓴 경고 줄", self.index.read_text(encoding="utf-8"))
+
+    def test_same_phase_and_date_rows_are_ordered_by_document_path_ascending(self):
+        # Kit contract (Phase 19): ascending — the host copy's test expects c, b, a.
+        write_doc(self.docs_dir, "PHASE0_b.md", "0", "b")
+        write_doc(self.docs_dir, "PHASE0_a.md", "0", "a")
+        write_doc(self.docs_dir, "PHASE0_c.md", "0", "c")
+
+        self.generate()
+
+        self.assertEqual([row.split(" | ")[5] for row in self.table_rows()], ["a", "b", "c"])
+
+    def test_preserved_row_ties_are_ordered_ascending_with_generated_rows(self):
+        write_doc(self.docs_dir, "DESIGN_a.md", "0", "design a")
+        write_doc(self.docs_dir, "DESIGN_c.md", "0", "design c")
+        write_doc(self.docs_dir, "DESIGN_b.md", "0", "design b")
+        self.generate()
+        (self.docs_dir / "DESIGN_b.md").unlink()
+
+        self.generate()
+
+        self.assertEqual(
+            [row.split(" | ")[5] for row in self.table_rows()], ["design a", "design b", "design c"]
+        )
+        self.assertIn("(보존)", self.table_rows()[1])
+
+    def test_pipe_in_summary_is_escaped_in_the_generated_cell(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "{question}|null 로 투영")
+
+        self.generate()
+
+        self.assertIn(r"| {question}\|null 로 투영 |", self.table_rows()[0])
+
+    def test_missing_date_is_a_dash_not_the_file_mtime(self):
+        (self.docs_dir / "PHASE4_nodate.md").write_text(
+            "---\nphase: 4\nkind: task\nsummary: s\n---\n# s\n", encoding="utf-8")
+
+        self.generate()
+
+        self.assertEqual(self.table_rows()[0].split(" | ")[1], "-")
+
+    def test_check_passes_on_up_to_date_index_without_writing(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        os.utime(self.index, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
+        before = self.index.read_bytes()
+
+        status, _, stderr = self.run_main("--check")
+
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(self.index.read_bytes(), before)
+        self.assertEqual(self.index.stat().st_mtime_ns, OLD_MTIME_NS)
+
+    def test_check_fails_on_one_changed_row_without_writing(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        write_doc(self.docs_dir, "PHASE2_b.md", "2", "second")
+        self.generate()
+        write_doc(self.docs_dir, "PHASE2_b.md", "2", "second, revised")
+        os.utime(self.index, ns=(OLD_MTIME_NS, OLD_MTIME_NS))
+        before = self.index.read_bytes()
+
+        status, _, stderr = self.run_main("--check")
+
+        self.assertEqual(status, 1)
+        self.assertIn("second, revised", stderr)
+        self.assertIn("python3 scripts/docs-index.py", stderr)
+        self.assertEqual(self.index.read_bytes(), before)
+        self.assertEqual(self.index.stat().st_mtime_ns, OLD_MTIME_NS)
+
+    def test_check_fails_on_trailing_newline_difference(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        self.index.write_bytes(self.index.read_bytes().rstrip(b"\n"))
+
+        status, _, stderr = self.run_main("--check")
+
+        self.assertEqual(status, 1, stderr)
+
+    def test_check_fails_on_crlf_line_endings(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+        self.generate()
+        self.index.write_bytes(self.index.read_bytes().replace(b"\n", b"\r\n"))
+
+        status, _, stderr = self.run_main("--check")
+
+        self.assertEqual(status, 1, stderr)
+
+    def test_check_fails_without_creating_a_missing_index(self):
+        write_doc(self.docs_dir, "PHASE1_a.md", "1", "first")
+
+        status, _, stderr = self.run_main("--check")
+
+        self.assertEqual(status, 1)
+        self.assertIn("INDEX.md", stderr)
+        self.assertFalse(self.index.exists())

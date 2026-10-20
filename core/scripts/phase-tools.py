@@ -994,6 +994,132 @@ def cmd_dashboard_mounts(args: argparse.Namespace) -> int:
     return 0
 
 
+EVENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def parse_event_kv(pairs):
+    """k=v → dict. v 가 JSON 이면 파싱(숫자·불리언·객체), 아니면 문자열."""
+    out = {}
+    for kv in pairs:
+        if "=" not in kv:
+            raise SystemExit(f"k=v 형태가 아니다: {kv!r}")
+        key, value = kv.split("=", 1)
+        try:
+            out[key] = json.loads(value)
+        except (json.JSONDecodeError, ValueError):
+            out[key] = value
+    return out
+
+
+
+def _handoff_locate(args: argparse.Namespace):
+    root = find_root()
+    with Registry(root) as reg:
+        if reg.data is None:
+            print("레지스트리 없음 — 먼저 init", file=sys.stderr)
+            return None
+        docs_dir = reg.data["docs_dir"]
+    docs_root = find_docs_root(root)
+    tasks_dir = find_tasks_dir(docs_root, docs_dir, args.phase)
+    if tasks_dir is None and docs_root != root:
+        tasks_dir = find_tasks_dir(root, docs_dir, args.phase)
+    if tasks_dir is None:
+        print(f"PHASE{args.phase}_*.tasks 디렉터리 없음 ({docs_dir})", file=sys.stderr)
+        return None
+    path = tasks_dir / "HANDOFF.md"
+    if not path.exists():
+        print(f"HANDOFF 없음: {path}", file=sys.stderr)
+        return None
+    return path
+
+
+def handoff_resume_text(text: str, max_chars: int, resume: bool) -> str:
+    """Preamble + table of contents + (with resume) the last `## ` section, capped at max_chars.
+
+    HANDOFF.md grows by one `## task N` section per part; parts used to Read the whole file
+    (45–113 KB measured 2026-10-14) and carry it for ~300 turns. The previous part's section is
+    what the next part needs; everything else is reachable from the table of contents.
+    """
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    heads = []
+    in_fence = False
+    for i, l in enumerate(lines):  # a `## ` inside a ``` block is not a section
+        if l.lstrip().startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and l.startswith("## "):
+            heads.append((i, l))
+    pre_end = heads[0][0] if heads else len(lines)
+    preamble = "\n".join(lines[:pre_end]).rstrip()
+    toc = ["## 목차 (줄 번호 — 필요한 절만 `sed -n '<a>,<b>p' <HANDOFF 경로>`)"]
+    for k, (i, l) in enumerate(heads):
+        j = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
+        toc.append(f"- L{i + 1}–{j} {l[3:].strip()} ({sum(len(x) + 1 for x in lines[i:j])} chars)")
+    out = [preamble, "", "\n".join(toc)]
+    if resume and heads:
+        i = heads[-1][0]
+        last = "\n".join(lines[i:]).rstrip()
+        budget = max_chars - sum(len(x) for x in out) - 200
+        if budget < 2000:
+            budget = 2000
+        if len(last) > budget:
+            last = f"[… 앞 {len(last) - budget} chars 생략 — 전체는 L{i + 1}부터 sed -n …]\n" + last[-budget:]
+        out += ["", f"## 마지막 절 (L{i + 1}–{len(lines)}) — 직전 파트의 인계", last]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def cmd_handoff(args: argparse.Namespace) -> int:
+    path = _handoff_locate(args)
+    if path is None:
+        return 2
+    text = path.read_text(encoding="utf-8")
+    print(f"# {path} ({len(text)} chars)")
+    sys.stdout.write(handoff_resume_text(text, args.max_chars, args.resume))
+    return 0
+
+
+def cmd_event(args):
+    """메인 체크아웃 .orchestrate/events.jsonl 에 한 줄 append — ts 는 이 도구가 찍는다.
+
+    2026-09-30 홈 세션: 파트 세션 8,292 도구 호출 중 753(9%)이 `date -Iseconds` 단독 호출 + `printf … | tee -a` 두 명령이었다.
+    손으로 적은 ts·인라인 `$(date)` 는 각각 규칙·정적 분석기에 걸려 생긴 형태다 — 도구가 시각을 찍으면 둘 다 사라진다.
+    """
+    if not EVENT_NAME_RE.match(args.event or ""):
+        raise SystemExit(f"event 이름은 [a-z][a-z0-9_]* 여야 한다: {args.event!r}")
+    row = {"ts": now_iso(), "event": args.event}
+    if args.phase is not None:
+        row["phase"] = args.phase
+    if args.part:
+        row["part"] = args.part
+    if args.task is not None:
+        row["task"] = args.task
+    extra = {}
+    if args.json:
+        try:
+            extra = json.loads(args.json)
+        except json.JSONDecodeError as err:
+            raise SystemExit(f"--json 파싱 실패: {err}")
+        if not isinstance(extra, dict):
+            raise SystemExit("--json 은 객체여야 한다")
+    extra.update(parse_event_kv(args.kv))
+    reserved = {"ts", "event", "phase", "part", "task"} & set(extra)
+    if reserved:
+        raise SystemExit(f"예약 필드는 옵션으로만 넘긴다(ts 는 도구가 찍는다): {sorted(reserved)}")
+    row.update(extra)
+    path = find_root() / ".orchestrate" / "events.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        line = json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError as err:
+        raise SystemExit(f"JSON 으로 못 적는 값(NaN/Infinity): {err}")
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    print(line)
+    return 0
+
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="phase-tools")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1044,6 +1170,21 @@ def main(argv=None):
                             help="직전 실패 뒤 워크트리 변경 여부 확인 (기본)")
     p_retry.add_argument("--state", default=None, help="감독 상태 JSON 경로")
     p_retry.set_defaults(fn=cmd_retry_guard)
+
+    p_handoff = sub.add_parser("handoff", help="HANDOFF.md 를 통째로 읽지 않고 머리말+목차(+--resume 로 마지막 절)만 출력")
+    p_handoff.add_argument("phase", type=int)
+    p_handoff.add_argument("--resume", action="store_true", help="마지막 `## ` 절(직전 파트의 인계)도 출력")
+    p_handoff.add_argument("--max-chars", type=int, default=20000, help="출력 상한 (기본 20000; 넘치면 마지막 절의 끝부분만)")
+    p_handoff.set_defaults(fn=cmd_handoff)
+
+    p_event = sub.add_parser("event", help="메인 체크아웃 .orchestrate/events.jsonl 에 한 줄 기록 — ts 는 도구가 찍는다")
+    p_event.add_argument("event", help="이벤트 이름 [a-z][a-z0-9_]*")
+    p_event.add_argument("--phase", type=int, default=None)
+    p_event.add_argument("--part", default=None)
+    p_event.add_argument("--task", type=int, default=None)
+    p_event.add_argument("--json", default=None, help="추가 필드 JSON 객체")
+    p_event.add_argument("-f", "--field", dest="kv", action="append", default=[], metavar="K=V", help="추가 필드 (여러 번 · V 가 JSON 이면 파싱)")
+    p_event.set_defaults(fn=cmd_event)
 
     args = p.parse_args(argv)
     return args.fn(args)

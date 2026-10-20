@@ -4,6 +4,9 @@
 
 **English** | [한국어](./README.ko.md)
 
+> **Already using the kit?** Read [CHANGELOG.md](./CHANGELOG.md) before upgrading — it lists what changed,
+> who is affected, and the per-project steps `./install.sh` does not do for you.
+
 > **Turn multiple AI subscriptions into one development pipeline.** A supervisor harness
 > (Claude or Codex) does only planning and review; implementation is auto-delegated to
 > opencode agents running on the subscriptions you already pay for (GPT, Grok, Qwen) —
@@ -84,6 +87,8 @@ cd aigsprac
 /orchestrate-onboard
 ```
 
+The ECC language arguments (`typescript python` above) install everything-claude-code with `--no-hooks`; the kit runs ECC's `--dry-run` first and skips the ECC step with a warning if the plan would change `~/.claude/settings.json` or the dry-run fails.
+
 ## How it works
 
 ```mermaid
@@ -153,6 +158,33 @@ running the actual diagnosis, which can make a CI health check silently pass.
   **per project** — different projects run in parallel, the same project stays serial.
   Without a server it falls back to standalone mode under a global lock, because concurrent
   bare `opencode run` processes die silently on a session-DB conflict.
+- **Manage serve freshness with `scripts/opencode-serve-ctl.sh <subcommand>` (exactly one argument).**
+  A long-running serve caches its binary and config, so edits take effect only after a restart or an instance reload.
+  - `freshness` prints `NOT_RUNNING` / `FRESH` / `STALE` / `UNKNOWN` (first word) with the reason. It compares the
+    serve start time with the mtimes of `opencode.json`, `model-policy.json` and `provider-models.json` in
+    `~/.config/opencode` (override: `OPENCODE_SERVE_CONFIG_DIR`, `OPENCODE_SERVE_CONFIG_FILES`) and checks for a
+    replaced binary. Start time comes from `/proc/<pid>/stat` plus boot time when `/proc/<pid>` exists, else from
+    `OPENCODE_SERVE_START_EPOCH` if set, else from `ps -o lstart=`. If it cannot tell, it prints `UNKNOWN`, never `FRESH`.
+  - `recycle` runs `freshness` and stops the serve only when it is `STALE` and no delegation lock is held, printing
+    `RECYCLED`; otherwise `STALE_BUSY` (a lock is held) or the `freshness` result. It never starts the serve — the next
+    delegation's `ensure` does. A delegation lock is a held `opencode*.lock` file or a live `opencode*.lock.d` directory
+    in the state dir (and in `ORCHESTRATE_STATE_DIR` when that differs); the serve-control lock is ignored. Sessions
+    without one, such as an interactive attach, are invisible to it.
+  - `reload` with `OPENCODE_SERVE_ACTION_DIR=<absolute dir>` drops that directory's cached config and
+    `.opencode/agent/*` via `POST /instance/dispose`. The serve keeps running, so other projects are unaffected. It
+    refuses while a part (a supervisor-launched session) is running in that directory.
+
+  | Exit code | Meaning |
+  |---|---|
+  | `0` | fresh · not running · recycled · reloaded |
+  | `1` | stale · stale-busy · stop failed · reload request failed |
+  | `3` | unknown (start time, binary or config mtime, or delegation-lock state undeterminable) |
+  | `64` | usage or config error (also a missing or too-open `serve.env`, invalid port or `OPENCODE_SERVE_ACTION_DIR`) |
+  | `65` | `reload` refused (a part is running in that directory) |
+
+  Opt-in cron example (`<kit>` = path to the kit checkout, `<log>` = a log file; the kit installs no cron entry —
+  opt-in crons are planned for a later phase):
+  `45 5 * * * bash <kit>/scripts/opencode-serve-ctl.sh recycle >> <log> 2>&1`
 - **The project roster is the single source of truth.** `.claude/orchestrate.md` maps agents,
   reviewers, and verification commands; both harnesses share it. **No roster, no delegation.**
 
@@ -304,6 +336,8 @@ savings come from the worker class and thinking budgets.
 
 - **This repository is the single source.** Improve an orchestration asset on any machine →
   commit to the kit → push → pull on other machines and re-run `./install.sh` (idempotent).
+- **Upgrading an existing install**: `./install.sh` refreshes only some global assets (skills, opencode
+  config) — supervisor files and scripts already stamped into your projects are never overwritten. Follow the "Upgrading" steps in [CHANGELOG.md](./CHANGELOG.md).
 - Don't hand-edit `~/.claude/skills/orchestrate` and call it done — the next install reverts it.
 - **Exception — the browser container is a separate repository.** Fix the container on the dev
   host first, mirror it into [insane-cloak](https://github.com/fartypie-d/insane-cloak), then

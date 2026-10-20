@@ -377,7 +377,13 @@ for MODEL in "${CHAIN[@]}"; do
   # 기준점이며, 목록 조회 실패는 진행 조회 실패를 가리거나 무한 대기를 만들지 않는다.
   INIT_PROGRESS=""; INIT_PROGRESS_SEEN=0; INIT_PROGRESS_ADVANCED=0; INIT_SESSION_SEEN=0
   [ "$ATTEMPT_MODE" = "attach" ] && latest_server_session_id >/dev/null 2>&1 || true
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  # 2026-10-14 (홈 세션): 초기 대기 창을 DELEGATION_INIT_WAIT_SEC(기본 600초)로 조정한다.
+  # gpt-6.1의 첫 서버 갱신이 기존 한도를 넘어, 하류 위임(downstream delegations) 65건 중 8건(10-13 17:00 ~ 10-14)이
+  # 파일을 모두 쓰면서도 STALLED_AT_INIT으로 오판됐다. 고아 세션과 동일 작업의 병렬 재실행을 막는다.
+  INIT_WAIT_SEC=${DELEGATION_INIT_WAIT_SEC:-600}
+  case "$INIT_WAIT_SEC" in ''|*[!0-9]*) emit "DELEGATION_INIT_WAIT_SEC='$INIT_WAIT_SEC' 무효 — 600초 사용"; INIT_WAIT_SEC=600 ;; esac
+  INIT_TICKS=$(( 10#$INIT_WAIT_SEC / 10 )); [ "$INIT_TICKS" -ge 1 ] || INIT_TICKS=1
+  for _ in $(seq 1 "$INIT_TICKS"); do
     sleep 10
     agent_not_found_in_log "$LOG_FILE" && { emit "AGENT_NOT_FOUND: 에이전트 '$AGENT'를 찾을 수 없음"; kill_client "$OC_PID"; abort_or_exit; exit 7; }
     if [ "$ATTEMPT_MODE" = "attach" ]; then

@@ -6,6 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OLD_NAME = "dev-orchestrate-kit"
 NEW_NAME = "aigsprac"
+# README title uses the canonical spelling since the 2026-09-10 repo rename (2e41b53); paths still use NEW_NAME.
+TITLE_NAME = "aigsparc"
 
 
 class TestRebrandGuards(unittest.TestCase):
@@ -45,7 +47,7 @@ class TestRebrandGuards(unittest.TestCase):
         for name in ("README.md", "README.ko.md"):
             text = (ROOT / name).read_text(encoding="utf-8")
             first_line = text.splitlines()[0]
-            self.assertIn(NEW_NAME, first_line, f"{name}: 1행 제목에 aigsprac 없음")
+            self.assertIn(TITLE_NAME, first_line, f"{name}: 1행 제목에 {TITLE_NAME} 없음")
             self.assertIn(
                 "AI General Staff", text,
                 f"{name}: 백로님 스토리(AI General Staff) 절 없음",

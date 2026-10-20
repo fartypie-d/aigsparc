@@ -1,0 +1,14 @@
+{
+  "summary": "A selftest seam that runs only a helper function leaves the real call site untested; a static guard that the real step calls the same function is needed, and an 'only check the flag' grep guard is not enough.",
+  "rationale": "Measured in this part: python-reviewer flagged that the first static guard (--no-hooks on every installer line) would pass if step 3/7 bypassed run_ecc_install with an inline --no-hooks call; mutation m3 confirmed the gap was closed only after test_real_step_goes_through_the_gated_function was added.",
+  "edits": [
+    {
+      "action": "add",
+      "kind": "pitfall",
+      "title": "INSTALL_SELFTEST_<STEP> 시임은 실제 호출부를 실행하지 않는다 — 실제 단계가 같은 함수를 부르는지 정적 가드로 묶을 것",
+      "content": "- trigger: install.sh 단계에 INSTALL_SELFTEST_<STEP> 시임을 만들고 행동 테스트를 시임으로만 돌릴 때\n- changes: 시임과 실제 흐름이 같은 함수를 호출하는지 소스에서 단정한다(설치기 호출 줄이 함수 본문 밖에 없을 것 + 실제 단계 블록과 시임 블록에 함수 호출 줄이 있을 것). 플래그 존재만 grep 하는 가드는 우회 호출을 못 잡는다\n- evidence: Phase 22 변이 m3(3/7 단계에서 ECC 를 --no-hooks 인라인 호출로 게이트 우회) — 첫 가드(test_every_ecc_installer_call_passes_no_hooks)는 통과, test_real_step_goes_through_the_gated_function 만 FAIL (커밋 81fc2fc)\n- outcome: 시임 테스트가 초록이어도 실제 설치 경로의 게이트 누락이 검출된다\n- scope: kit",
+      "reason": "Seam-only behavioural tests are the repo's standard pattern for install.sh steps; the real call site is otherwise uncovered.",
+      "evidence": "81fc2fc; mutation .orchestrate/mutation/m3-bypass: 'Ran 7 tests ... FAILED (failures=1)' test_real_step_goes_through_the_gated_function; python-reviewer 🟡 on cfa63e4"
+    }
+  ]
+}

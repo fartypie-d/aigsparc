@@ -1,10 +1,12 @@
 # docs/phases 인덱스 (자동 생성 — `scripts/docs-index.py`)
 
-> 24개 페이즈 문서. 과거 작업은 이 표를 스캔 → 문서 열기 → `git show <commit>`.
+> 26개 페이즈 문서. 과거 작업은 이 표를 스캔 → 문서 열기 → `git show <commit>`.
 > 표는 수정하지 말 것 (재생성 시 덮어씀). 신규 문서에 frontmatter를 달면 정확히 반영된다.
 
 | Phase | Date | Kind | Domain | Status | Summary | 문서 | Commits |
 |---|---|---|---|---|---|---|---|
+| 22 | 2026-10-20 | doc | - | - | Phase 22 — ECC install must not touch `~/.claude/settings.json` (2026-10-20) | [PHASE22_ecc-no-hooks.md](PHASE22_ecc-no-hooks.md) | - |
+| 21 | 2026-10-19 | doc | - | - | Phase 21 — serve freshness check + per-directory reload (queue K-OC2 · 2026-10-1 | [PHASE21_serve-freshness-check.md](PHASE21_serve-freshness-check.md) | - |
 | 20 | 2026-09-23 | task | template, commands, tests, docs | done | 파트 계약 파일 수선(죽은 허용목록 3줄 은퇴·프로토콜 일반 규율 4건 이식·rules/ 컨벤션·QUEUE 템플릿) + /restart-prep | [PHASE20_part-contract-and-restart-prep.md](PHASE20_part-contract-and-restart-prep.md) | cc5bcc8..dbed45f (+ 마감 커밋) |
 | 19 | 2026-09-23 | task | scripts, supervisor, install, tests, docs | done | phase-tools 루트 해석 앵커·git 위치 env 정화 + docs-index 전순서 정렬 이식(묶음 1) · 감독 도구 instruct | [PHASE19_scripts-and-supervisor-tools.md](PHASE19_scripts-and-supervisor-tools.md) | 387f7fa..eece5df (+ 마감 커밋) |
 | 18 | 2026-09-23 | task | scripts, tests, docs | done | run-delegation 4판 드리프트 통합(K-RD1) — 하류 정본(tobuilder-backend)의 한도·인증 문구와 공백 앵커, co | [PHASE18_run-delegation-reconcile.md](PHASE18_run-delegation-reconcile.md) | a91f229..d51c4b6 (+ 마감 커밋) |

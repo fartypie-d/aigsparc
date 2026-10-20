@@ -503,6 +503,42 @@ report_plan_skip() {
   note "요금제 미선택 — 모델·토큰 설정을 건드리지 않는다. 지정하려면 --plan=pro|max5|max20." >&2
 }
 
+run_ecc_install() {
+  local _ecc_plan _ecc_rc
+  if _ecc_plan=$(
+    cd "$ECC_DIR" || exit $?
+    ./install.sh --dry-run "${ECC_LANGS[@]}" --no-hooks 2>&1
+  ); then
+    _ecc_rc=0
+  else
+    _ecc_rc=$?
+  fi
+  if [ "$_ecc_rc" -ne 0 ]; then
+    note "⚠️ ECC dry-run 실패 (rc=$_ecc_rc) — ECC 설치를 건너뛴다" >&2
+    if [ -n "$_ecc_plan" ]; then
+      printf '%s\n' "$_ecc_plan" | tail -n 20 | sed 's/^/      /' >&2
+    fi
+    return 0
+  fi
+  case "$_ecc_plan" in
+    *settings.json*)
+      note "⚠️ ECC 계획이 ~/.claude/settings.json을 변경한다 — ECC 설치를 건너뛴다" >&2
+      printf '%s\n' "$_ecc_plan" | grep -F 'settings.json' >&2
+      return 0
+      ;;
+  esac
+  if (
+    cd "$ECC_DIR" || exit $?
+    ./install.sh "${ECC_LANGS[@]}" --no-hooks
+  ); then
+    :
+  else
+    _ecc_rc=$?
+    note "⚠️ ECC 설치 실패 (rc=$_ecc_rc) — 남은 단계를 계속한다" >&2
+  fi
+  return 0
+}
+
 report_ecc_lang_skip() {
   if [ "$ECC_LANG_REJECTED" -gt 0 ]; then
     note "입력한 언어가 모두 무효하여 ECC 설치를 건너뛴다 (허용: 영문자·숫자·_·-)" >&2
@@ -1397,6 +1433,17 @@ if [ "${INSTALL_SELFTEST_WIZARD:-0}" = "1" ]; then
   exit 0
 fi
 
+if [ "${INSTALL_SELFTEST_ECC:-0}" = "1" ]; then
+  # 기존 ECC 체크아웃에서만 실행하며 동기화·클론은 생략한다.
+  if [ "${#ECC_LANGS[@]}" -eq 0 ]; then
+    report_ecc_lang_skip
+  else
+    run_ecc_install
+  fi
+  echo "SELFTEST ECC_STEP_DONE"
+  exit 0
+fi
+
 if [ "${INSTALL_SELFTEST_AUTH:-0}" = "1" ]; then
   AUTH_LOGIN=${INSTALL_AUTH_LOGIN:-}
   run_auth_logins
@@ -1552,6 +1599,7 @@ else
   curl -fsSL https://opencode.ai/install | bash
 fi
 
+# ECC의 ~/.claude/settings.json 훅 덮어쓰기를 막기 위해 --no-hooks와 dry-run 게이트를 함께 쓴다.
 say "3/7 ECC (everything-claude-code)"
 if [ "${#ECC_LANGS[@]}" -eq 0 ]; then
     report_ecc_lang_skip
@@ -1562,7 +1610,7 @@ if [ "${#ECC_LANGS[@]}" -gt 0 ]; then
   else
     git clone "$ECC_REPO" "$ECC_DIR"
   fi
-  ( cd "$ECC_DIR" && ./install.sh "${ECC_LANGS[@]}" )
+  run_ecc_install
 fi
 
 say "4/7 superpowers 플러그인"

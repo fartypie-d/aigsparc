@@ -856,10 +856,53 @@ while :; do /bin/sleep 1; done
             CURL_SESSIONS_CALL_9="[]", CURL_SESSIONS_CALL_10="[]",
             CURL_SESSIONS_CALL_11="[]", CURL_SESSIONS_CALL_12="[]",
             CURL_SESSIONS_CALL_13="[]", CURL_SESSIONS_CALL_14=late,
+            # The call numbering above assumes a 12-tick (120 s) init window; Phase 21 made it configurable.
+            DELEGATION_INIT_WAIT_SEC="120",
         )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("SESSION_ABORTED=ses_late", result.stdout)
         self.assertNotIn("ORPHAN_SESSIONS=미확보", result.stdout)
+
+    # Phase 21 task1 — init window = DELEGATION_INIT_WAIT_SEC (default 600 s) in 10 s ticks.
+    def _init_ticks(self, **extra_env):
+        """Run a client that never progresses and count the 10 s init ticks (sleep is a logging stub)."""
+        sleep_calls = self.root / "sleep-calls.txt"
+        sleep_calls.unlink(missing_ok=True)
+        self._write("sleep", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$SLEEP_CALLS\"\nexit 0\n", self.bin)
+        self._write("opencode", "#!/usr/bin/env bash\nwhile :; do /bin/sleep 1; done\n", self.home / ".opencode/bin")
+        policy = self.home / ".config/opencode/model-policy.json"
+        policy.write_text('{"tiers":{"default":["first/model"]}}\n')
+        result = self.run_script(SLEEP_CALLS=str(sleep_calls), **extra_env)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("STALLED_AT_INIT", result.stdout)
+        calls = sleep_calls.read_text().splitlines() if sleep_calls.exists() else []
+        return calls.count("10")
+
+    def test_init_wait_defaults_to_600_seconds(self):
+        self.assertEqual(self._init_ticks(), 60)
+
+    def test_init_wait_is_configurable(self):
+        self.assertEqual(self._init_ticks(DELEGATION_INIT_WAIT_SEC="30"), 3)
+
+    def test_init_wait_non_numeric_falls_back_to_600(self):
+        self.assertEqual(self._init_ticks(DELEGATION_INIT_WAIT_SEC="2m"), 60)
+
+    def test_init_wait_non_numeric_value_is_reported(self):
+        # Review of 5d9dce8: an operator who set `2m` silently got 600 s.
+        self._init_ticks(DELEGATION_INIT_WAIT_SEC="2m")
+        wrapper = Path(str(self.log) + ".wrapper").read_text()
+        self.assertIn("DELEGATION_INIT_WAIT_SEC", wrapper)
+        self.assertIn("2m", wrapper)
+
+    def test_init_wait_valid_value_is_not_reported(self):
+        self._init_ticks(DELEGATION_INIT_WAIT_SEC="30")
+        self.assertNotIn("DELEGATION_INIT_WAIT_SEC", Path(str(self.log) + ".wrapper").read_text())
+
+    def test_init_wait_below_one_tick_still_waits_one_tick(self):
+        self.assertEqual(self._init_ticks(DELEGATION_INIT_WAIT_SEC="5"), 1)
+
+    def test_init_wait_leading_zero_is_decimal(self):
+        self.assertEqual(self._init_ticks(DELEGATION_INIT_WAIT_SEC="090"), 9)
 
     def test_progress_http_error_counts_as_poll_failure(self):
         self._write("opencode", "#!/usr/bin/env bash\nwhile :; do echo 'ERROR status 429 rate limit'; /bin/sleep .01; done\n", self.home / ".opencode/bin")

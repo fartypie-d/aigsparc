@@ -4,6 +4,9 @@
 
 [English](./README.md) | **한국어**
 
+> **이미 키트를 쓰고 있다면** 업그레이드 전에 [CHANGELOG.ko.md](./CHANGELOG.ko.md) 를 읽는다 — 무엇이 바뀌었는지,
+> 누가 영향을 받는지, `./install.sh` 가 대신 해 주지 않는 프로젝트별 단계가 적혀 있다.
+
 > **여러 AI 구독을 하나의 개발 파이프라인으로.** 감독자(Claude 또는 Codex)는 계획·리뷰만 맡고,
 > 구현은 이미 가진 다른 구독(GPT·Grok·Qwen)의 opencode 에이전트에 자동 위임한다 — 한 구독이
 > 한도에 걸리면 다른 할당량 풀로 폴백한다. 기존 프로젝트에 스크립트 하나로 도입한다.
@@ -71,6 +74,8 @@ cd aigsprac
 /orchestrate-onboard
 ```
 
+ECC 언어 인자(위의 `typescript python`)는 everything-claude-code 를 `--no-hooks` 로 설치한다. 키트는 먼저 ECC `--dry-run` 을 돌려 계획이 `~/.claude/settings.json` 을 바꾸거나 dry-run 이 실패하면 경고를 내고 ECC 단계를 건너뛴다.
+
 ## 동작 개요
 
 ```mermaid
@@ -135,6 +140,34 @@ CI 헬스체크에 테스트 전용 훅인 `INSTALL_PARSE_ONLY=1`을 함께 두�
   있으면 위임이 서버에 attach 되어 **프로젝트별 락**으로 직렬화된다 — 다른 프로젝트는 병렬,
   같은 프로젝트는 직렬. 서버가 없으면 전역 락의 standalone 모드로 폴백한다 (락 없는 동시
   `opencode run` 은 세션 DB 경합으로 침묵사하기 때문).
+- **serve freshness와 복구를 `scripts/opencode-serve-ctl.sh <subcommand>`로 관리한다 (인자는 정확히 하나).**
+  장시간 실행되는 serve는 바이너리와 설정을 캐시하므로, 수정 사항은 재시작하거나 인스턴스를 reload해야 반영된다.
+  - `freshness`는 `NOT_RUNNING` / `FRESH` / `STALE` / `UNKNOWN` 중 하나를 첫 단어로, 이유와 함께 출력한다.
+    `~/.config/opencode`의 `opencode.json`, `model-policy.json`, `provider-models.json` mtime과 serve 시작 시각을
+    비교하고 바이너리 교체 여부를 확인한다 (재정의: `OPENCODE_SERVE_CONFIG_DIR`, `OPENCODE_SERVE_CONFIG_FILES`).
+    시작 시각은 `/proc/<pid>`가 있으면 `/proc/<pid>/stat`과 부팅 시각으로, 없으면
+    `OPENCODE_SERVE_START_EPOCH`가 설정된 경우 그 값으로, 그것도 없으면 `ps -o lstart=`로 구한다.
+    판단할 수 없으면 `FRESH`가 아니라 `UNKNOWN`을 출력한다.
+  - `recycle`은 `freshness`를 실행한 뒤 `STALE`이고 위임 락이 없을 때만 serve를 중지하고 `RECYCLED`를 출력한다.
+    그 외에는 락이 잡혀 있으면 `STALE_BUSY`, 아니면 `freshness` 결과를 출력한다. serve를 시작하지는 않으며,
+    다음 위임의 `ensure`가 시작한다. 위임 락은 state dir의 점유된 `opencode*.lock` 파일 또는 살아 있는
+    `opencode*.lock.d` 디렉터리다 (`ORCHESTRATE_STATE_DIR`이 다르면 그곳도 확인). serve-control 락은 무시한다.
+    대화형 attach처럼 위임 락이 없는 세션은 감지하지 못한다.
+  - `OPENCODE_SERVE_ACTION_DIR=<absolute dir>`를 지정한 `reload`는 해당 디렉터리의 캐시 설정과
+    `.opencode/agent/*`를 `POST /instance/dispose`로 제거한다. serve는 계속 실행되므로 다른 프로젝트에는 영향이 없다.
+    해당 디렉터리에서 파트(감독자가 실행한 세션)가 실행 중이면 거부한다.
+
+  | 종료 코드 | 의미 |
+  |---|---|
+  | `0` | fresh · 실행 중 아님 · recycled · reloaded |
+  | `1` | stale · stale-busy · 중지 실패 · reload 요청 실패 |
+  | `3` | unknown (시작 시각·바이너리·설정 mtime·위임 락 상태를 판단할 수 없음) |
+  | `64` | 사용법·설정 오류 (`serve.env` 누락·과도한 권한, 잘못된 포트·`OPENCODE_SERVE_ACTION_DIR` 포함) |
+  | `65` | `reload` 거부 (해당 디렉터리에서 파트 실행 중) |
+
+  선택적 cron 예시 (`<kit>` = 킷 체크아웃 경로, `<log>` = 로그 파일; 킷은 cron 항목을 설치하지 않으며,
+  선택적 cron은 이후 페이즈 예정):
+  `45 5 * * * bash <kit>/scripts/opencode-serve-ctl.sh recycle >> <log> 2>&1`
 - **프로젝트 로스터** — `.claude/orchestrate.md` 가 에이전트·리뷰어 매핑·검증 명령의 단일 소스다.
   두 하네스가 이 파일을 공유한다. **로스터 없이 위임 금지.**
 
@@ -280,6 +313,8 @@ frontmatter 의 `model:` 로만 한다 (`CLAUDE_CODE_SUBAGENT_MODEL` 은 리뷰�
 
 - **이 저장소가 단일 소스다.** 어느 머신에서든 오케스트레이션 자산을 개선하면:
   키트에 반영 → push → 다른 머신에서 pull 후 `./install.sh` 재실행(멱등).
+- **기존 설치 업그레이드**: `./install.sh` 는 전역 자산 일부(스킬·opencode 설정)만 갱신한다 — 감독 파일과 프로젝트에 이미 찍힌 스크립트는 덮지 않는다.
+  [CHANGELOG.ko.md](./CHANGELOG.ko.md) 의 「업그레이드」 절차를 따른다.
 - `~/.claude/skills/orchestrate` 를 직접 고치고 끝내지 말 것 — 다음 install 에서 되돌아간다.
 - **예외 — 브라우저 컨테이너는 별도 저장소다.** 개발 호스트의 컨테이너를 먼저 고치고
   [insane-cloak](https://github.com/fartypie-d/insane-cloak) 저장소에 반영한 뒤,

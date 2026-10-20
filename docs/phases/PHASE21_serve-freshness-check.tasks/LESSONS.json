@@ -1,0 +1,46 @@
+{
+  "summary": "Part 21-1: host-copy syncs can silently undo kit-only contracts and argparse makes reject tests vacuous; part 21-2: a fake fixture that encodes the implementation's data source cannot catch a wrong data source, and part sessions must run mutation copies through `unittest discover` and the full suite in pattern groups.",
+  "rationale": "The first three edits are part 21-1's (unchanged). Part 21-2 adds two measured items: the fake /proc fixture let a wrong start-time source pass 55/55 until a decoy value was planted (12 red on the shipped code), and the direct-run / sed / chmod denials plus the truncated suite summary were observed in this session. The kernel claim behind the 🔴 (proc dir mtime = inode instantiation) is reviewer + kernel-semantics based, not measured here, so it is recorded as a decision in PHASE21 Result, not as a pitfall.",
+  "edits": [
+    {
+      "action": "add",
+      "kind": "pitfall",
+      "title": "Host-copy sync: diff both ways and grep the kit tests for symbols the host copy removes",
+      "content": "- trigger: a task says \"<file> ← host copy as is\" for a kit script that the kit already patched in an earlier phase\n- changes: before delegating, run `diff kit host` both ways and grep tests/ for every function the host copy deletes or reimplements; turn each kit-only behaviour into an explicit 'keep' instruction plus a frozen test\n- evidence: Phase 21 task1 — host docs-index.py removed the kit's public sort_rows() (called by tests/test_docs_index.py::TestSortRows) and its own test expected ties ordered c,b,a (doc descending), the opposite of the kit's Phase 19 contract; mutation M6 (host's `keyed.sort(..., reverse=True)`) turned 3 kit tests red\n- outcome: the kit order was kept and the host test was inverted when ported; it would otherwise have been a pure regression\n- scope: kit",
+      "reason": "The gap review called docs-index a straight copy; the regression only showed up when the kit tests were grepped for the deleted symbol.",
+      "evidence": "commit 5d9dce8 (sort_rows kept); `diff core/scripts/docs-index.py .orchestrate/assets/host/docs-index.py` showed the sort_rows deletion; mutation M6 → 3 failures in tests/test_docs_index.py"
+    },
+    {
+      "action": "add",
+      "kind": "pitfall",
+      "title": "RED reject tests for a new argparse subcommand pass on the old script",
+      "content": "- trigger: writing RED tests of the form `assertNotEqual(returncode, 0)` (or `== 2`) for a subcommand that does not exist yet\n- changes: also assert that stderr does NOT contain argparse's `invalid choice` (or assert the command's own message), so the test cannot pass on the unknown-subcommand exit 2\n- evidence: Phase 21 task1 RED run on 84576ce — test_rejects_hand_written_ts_and_bad_names, test_outside_git_exits_nonzero_and_writes_nothing and test_handoff_missing_phase_exits_2 passed before `event`/`handoff` existed; after adding the stderr check they fail on the old script and pass on 5d9dce8\n- outcome: three vacuous tests caught at RED (PITFALLS 42 family)\n- scope: kit",
+      "reason": "PITFALLS 42 says to eyeball RED but does not name this specific mechanism, which recurs for every new CLI subcommand.",
+      "evidence": "RED run `python3 -m unittest discover -s tests -p test_phase_tools_*.py` → 'FAILED (failures=5, errors=5)' with the three reject tests passing; tightened in b26dc7e (assert_rejected helper)"
+    },
+    {
+      "action": "add",
+      "kind": "pitfall",
+      "title": "serve-ctl tests read the real secrets.env unless OPENCODE_SECRETS_ENV_FILE is overridden",
+      "content": "- trigger: a new test runs core/scripts/opencode-serve-ctl.sh with only OPENCODE_SERVE_ENV_FILE / OPENCODE_SERVE_STATE_DIR overridden\n- changes: also set OPENCODE_SECRETS_ENV_FILE to a missing temp path; the script sources `${OPENCODE_SECRETS_ENV_FILE:-$HOME/.config/opencode/secrets.env}` when it exists\n- evidence: code reading of opencode-serve-ctl.sh (SECRETS_FILE default, `. \"$SECRETS_FILE\"` under `set -a`); the existing tests/test_serve_ctl.py::ServeCtlTest does not override it; ServeCtlReloadTest (b26dc7e) does\n- outcome: provider keys are not loaded into test subprocess environments\n- scope: local",
+      "reason": "This repo forbids tests that touch the real ~/.config; this read path is easy to miss.",
+      "evidence": "core/scripts/opencode-serve-ctl.sh lines 17-18 and 65-80 (LOAD_SECRETS block); `grep -n OPENCODE_SECRETS_ENV_FILE tests/test_serve_ctl.py` → only the Phase 21 reload class sets it"
+    },
+    {
+      "action": "add",
+      "kind": "pitfall",
+      "title": "Fake-environment fixtures must plant a wrong value in every source the implementation should NOT read",
+      "content": "- trigger: a frozen test builds a fake OS tree (fake /proc, fake config dir, PATH shims) and sets only the value the implementation is expected to read\n- changes: give every plausible-but-wrong source a decoy value that would flip the verdict (e.g. fake /proc/<pid> dir mtime = now while /proc/<pid>/stat says the real start), and add one test where only the decoy differs\n- evidence: Phase 21 task2/3 — the RED fixture set the fake /proc/<pid> dir mtime = start epoch, so 0d7f0e3 (start time = dir mtime, the host reference's method) passed 55/55; silent-failure-hunter rejected it (🔴 R1). With the decoy (2d644d9) the same code failed 12 of 65, 3 of them pre-existing config-skew tests\n- outcome: the wrong start-time source was replaced (e9da2b3) and mutation M1 (back to dir mtime) now turns 5 tests red\n- scope: kit",
+      "reason": "PITFALLS 36 covers missing markers; this is the inverse — a fixture that is too faithful to the implementation's own assumption, so a wrong data source stays green.",
+      "evidence": "`python3 -m unittest tests.test_serve_ctl` on 0d7f0e3 → `Ran 55 tests` OK; after 2d644d9 on 0d7f0e3 → `Ran 65 tests` `FAILED (failures=12)`; mutation M1 on e9da2b3 → 5 failures"
+    },
+    {
+      "action": "add",
+      "kind": "skill",
+      "title": "Part sessions: run mutation copies via `unittest discover`, edit them with Read+Edit, and run the full suite in pattern groups",
+      "content": "In a part session: (1) run a mutation copy's tests as `python3 -m unittest discover -s .orchestrate/mutation/<copy>/tests -p test_<x>.py` — `python3 <copy>/tests/test_<x>.py` is denied; (2) mutate copies with Read+Edit (one copy, apply → run → revert), not `sed -i`/`chmod` (denied, and every new copy directory injects its own CLAUDE.md into context on first Read); (3) when install-container tests fail environmentally their failure dumps truncate the tool output, including the final `Ran N tests` line — run `discover -s tests -p <glob>` in groups (e.g. `test_[!i]*.py`, `test_instr*.py`, `test_install_[!cd]*.py`, `test_install_cl*.py`, `test_install_co*.py`, `test_install_da*.py`) and add the counts. Note `test_ins[!t]*.py` matches nothing.",
+      "reason": "Without these, a part either loses the suite total or spends turns on denied commands.",
+      "evidence": "Part 21-2 transcript: 6 denials of `python3 .orchestrate/mutation/t3a/tests/test_serve_ctl.py …`, then `discover -s .orchestrate/mutation/t3a/tests -p test_serve_ctl.py` ran (`Ran 55 tests`); `sed -i` and `chmod 600` denied; full `discover -s tests` output truncated before the summary; grouped runs gave 541+8+88+8+13+16 = 674"
+    }
+  ]
+}
